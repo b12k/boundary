@@ -1,4 +1,12 @@
-import type { ArrayExpressionElement, Expression, ObjectExpression, ObjectProperty, Program, Span } from 'oxc-parser';
+import type {
+  ArrayExpressionElement,
+  Expression,
+  ObjectExpression,
+  ObjectMethodProperty,
+  ObjectProperty,
+  Program,
+  Span,
+} from 'oxc-parser';
 
 import path from 'node:path';
 import { parseSync } from 'oxc-parser';
@@ -81,7 +89,7 @@ function getConfigObject(program: Program, issues: Array<ConfigIssue>) {
 }
 
 function readFields(node: Expression, issues: Array<ConfigIssue>) {
-  const fields = new Map<string, ObjectProperty>();
+  const fields = new Map<string, ObjectMethodProperty | ObjectProperty>();
   if (node.type !== 'ObjectExpression') {
     issues.push({ message: 'Expected an object literal.', span: node });
     return fields;
