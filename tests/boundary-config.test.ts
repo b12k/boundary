@@ -2,9 +2,12 @@ import { afterAll, beforeAll, expect, it } from '@rstest/core';
 
 import { createFixture } from './fixture';
 
-const { cleanup, lint, start } = createFixture();
+const { cleanup, lint, start, writeFixture } = createFixture();
 
-beforeAll(start);
+beforeAll(async () => {
+  await start();
+  await writeFixture('src/.boundary.ts', '');
+});
 afterAll(cleanup);
 
 it.each(['layers() { return []; }', 'get layers() { return []; }', 'set layers(value) {}'])(
