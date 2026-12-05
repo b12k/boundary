@@ -1,3 +1,116 @@
-import Readme from '../README.md';
+---
+title: Why Boundary
+description: Filesystem-based architecture enforcement for JavaScript and TypeScript, and why it matters for agent-written code.
+---
 
-<Readme />
+# Why Boundary
+
+<p align="center">
+  <img src="/assets/boundary-honeycomb.svg" alt="Boundary logo" width="180" />
+</p>
+
+**Declarative, filesystem-based architecture enforcement for JavaScript and TypeScript. Powered by ESLint and Oxlint.**
+
+A folder with an `index.ts` or `index.js` becomes a module. Its index defines the public API.
+A `.boundary.ts` file next to it declares which dependencies that module and its children may use.
+The linter enforces both — in your editor, in CI, and in agent-written code.
+
+## Code can compile and still break the architecture
+
+This import works. Tests pass. The bundler resolves it. And it quietly breaks the module boundary:
+
+```ts
+// src/orders/view.ts
+import { findUser } from '../users/repository/read-user.ts';
+```
+
+Today `read-user.ts` exists and exports `findUser`. Tomorrow the team restructures storage,
+renames the file, or changes its contract — and discovers that a neighboring module depended
+on an implementation detail. The compiler never complained, because reaching into a file
+is not a type error. It is an architecture error, and only a boundary check catches it.
+
+The fix goes through the public entry point:
+
+```ts
+// src/orders/view.ts
+import { findUser } from '../users/index.ts';
+```
+
+If `findUser` is part of what `users` offers to the rest of the project, it is re-exported
+from `users/index.ts`. If it is not, the import fails loudly at lint time — before review,
+before merge, before the next refactoring turns it into a real bug.
+
+## Two mechanisms, one diagram
+
+Boundary enforces two things, and they work independently:
+
+- **Public API rules** define _where_ imports may enter a module: through its `index.*`,
+  never by reaching into its implementation.
+- **Dependency policies** define _which_ dependencies are allowed: ordered layers,
+  sibling rules, and allow/deny lists in `.boundary.*` files.
+
+![Imports cross module boundaries through public entry points and follow the allowed direction between sibling modules.](/assets/boundary-layers.svg)
+
+The diagram above shows both at once. `orders` may import from the public index of `users`,
+but not from the nested `service` module directly. Inside `users`, `controller` may import
+from `service`, and `service` from `repository` — while the reverse direction is blocked.
+Green arrows are allowed imports, red dashed arrows are reported violations.
+
+## Why this matters for agent-written code
+
+An agent picks the shortest path to a working patch. When it needs a function, it searches
+the codebase, finds the file where that function is defined, and imports it from there.
+That produces code that works — and dependencies nobody approved.
+
+Boundary turns the project's structure into machine-checkable guardrails:
+
+1. `index.ts` files show the agent what each module offers, instead of letting it dig
+   through implementation files.
+2. `.boundary.ts` files describe which dependencies are allowed, next to the code
+   they govern.
+3. The linter reports the exact violation — `"orders" cannot depend on
+"read-user.ts"` — while the agent is still working, not in a review comment
+   two days later.
+
+The loop is short: the agent makes a change, runs the linter, sees the boundary error,
+and fixes the import before finishing the task. The same check runs in CI, so nothing
+slips through when the agent's loop is skipped. [Examples](/examples) shows how to wire
+this into `AGENTS.md`.
+
+## Quick start
+
+Install [@b12k/boundary](https://www.npmjs.com/package/@b12k/boundary):
+
+```sh
+npm install -D @b12k/boundary
+pnpm add -D @b12k/boundary
+yarn add -D @b12k/boundary
+bun add -d @b12k/boundary
+```
+
+Requires Node.js 24+ and either ESLint 9 or 10, or Oxlint 1.x (1.58 or later).
+
+Add the preset to your ESLint flat config:
+
+```js
+import boundary from '@b12k/boundary';
+
+export default [{ ...boundary.configs.recommended, files: ['**/*.{ts,js,mjs,cjs,tsx,jsx}'] }];
+```
+
+Or extend the preset in `oxlint.config.ts`:
+
+```ts
+import { oxlintRecommended } from '@b12k/boundary';
+import { defineConfig } from 'oxlint';
+
+export default defineConfig({ extends: [oxlintRecommended] });
+```
+
+The module and index checks work without policy files, so you can start by linting one area
+and add `.boundary.ts` where you need dependency constraints.
+
+## Where to go next
+
+- [Rules](/rules) — what each check enforces and which problem it solves.
+- [Examples](/examples) — from the first deep-import fix to agent workflows.

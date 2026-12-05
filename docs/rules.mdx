@@ -1,0 +1,268 @@
+---
+title: Rules
+description: What each Boundary rule checks, which problem it solves, and how to fix its violations.
+---
+
+# Rules
+
+Prefix every rule name below with `boundary/` in your linter config.
+Rules marked **recommended** are on by default; `require-dot-boundary` is opt-in.
+
+## Public API rules
+
+These rules decide _where_ imports may enter a module: through its public `index.*`,
+never by reaching around it.
+
+### `no-deep-imports` (recommended)
+
+**Problem.** A neighbor imports an implementation file instead of the module's public API,
+so renames and restructures break unrelated code.
+
+**Check.** An import that enters another module must use the first public entry point it
+crosses. The rule reports the outermost module the import reaches into.
+
+**Violation.** In `src/orders/view.ts`:
+
+```ts
+import { findUser } from '../users/service/get-user.ts';
+// boundary/no-deep-imports: Import from the public entry point of "users" instead.
+```
+
+**Fix.** Import from the module index, and re-export `findUser` there if it is part of
+the public API:
+
+```ts
+import { findUser } from '../users/index.ts';
+```
+
+### `no-internal-barrel-imports` (recommended)
+
+**Problem.** Code inside a module imports its own or an ancestor's index instead of the
+file it needs. That routes internal wiring through the public API and can tie the module
+into a circular dependency with its own barrel.
+
+**Check.** Imports whose target is the index of the current module or of an ancestor
+module are reported.
+
+**Violation.** In `src/users/service/get-user.ts`:
+
+```ts
+import { readUser } from '../index.ts';
+// boundary/no-internal-barrel-imports: Import the internal file directly
+// instead of using your own or an ancestor index.
+```
+
+**Fix.** Import the file directly:
+
+```ts
+import { readUser } from '../repository/read-user.ts';
+```
+
+### `no-parent-reexports` (recommended)
+
+**Problem.** An index re-exports code that lives outside its own directory, leaking
+a neighbor's implementation through someone else's public API.
+
+**Check.** Every re-export in an index must resolve to a file inside that index's
+directory.
+
+**Violation.** In `src/users/profile/index.ts`:
+
+```ts
+export { getUser } from '../service';
+// boundary/no-parent-reexports: Re-export from a file inside this index directory.
+```
+
+**Fix.** Re-export only what the directory owns; let consumers import `service`
+through its own entry point:
+
+```ts
+export { getProfile } from './get-profile.ts';
+```
+
+## Barrel rules
+
+Barrels — `index.*` files — are the public API. These rules keep them explicit and honest.
+For how barrels relate to bundle size, see [Barrels and tree shaking](#barrels-and-tree-shaking).
+
+### `barrel-reexports-only` (recommended)
+
+**Problem.** Logic, constants, or side effects hide inside an index, so reading the public
+API means reading implementation code.
+
+**Check.** An index may contain only direct re-exports, including named type re-exports.
+
+**Violation.** In `src/users/index.ts`:
+
+```ts
+export const prefix = 'user_';
+// boundary/barrel-reexports-only: Move this statement to another file
+// and use a direct re-export from the index.
+```
+
+**Fix.** Move the statement into an implementation file and re-export it:
+
+```ts
+// src/users/prefix.ts
+export const prefix = 'user_';
+
+// src/users/index.ts
+export { prefix } from './prefix.ts';
+```
+
+### `no-export-star` (recommended)
+
+**Problem.** A wildcard re-export silently widens the public API: every new export of the
+target file becomes public without anyone deciding so.
+
+**Check.** Wildcard re-exports (`export *` and `export * as name`) from an index are
+allowed only when the target is another module's public index. Re-exports from the
+module's own files must list names explicitly. Set `allowFromBarrels` to `false` to
+disallow wildcards even between module indices.
+
+**Violation.** In `src/users/index.ts`:
+
+```ts
+export * from './service/get-user.ts';
+// boundary/no-export-star: List the public export names explicitly
+// or re-export from another module index.
+```
+
+**Fix.** Name what you publish:
+
+```ts
+export { getUser } from './service/get-user.ts';
+```
+
+A wildcard from another module's index stays allowed by default, so `users` can still
+aggregate a child module's API:
+
+```ts
+export * from './service';
+```
+
+### `no-useless-barrel` (recommended)
+
+**Problem.** A directory exists only to wrap a single file with the same name, adding
+a hop to every import without adding structure.
+
+**Check.** An index that only forwards to its lone same-name implementation file is
+reported. Test and style files next to it do not count against the module.
+
+**Violation.** `src/solo/index.ts` containing only:
+
+```ts
+export { feature } from './solo';
+```
+
+**Fix.** Collapse the directory into a single `src/solo.ts` file.
+
+## Module structure rules
+
+These rules keep the filesystem convention itself trustworthy: every directory that looks
+like a module must behave like one.
+
+### `no-empty-module` (recommended)
+
+**Problem.** A directory with an index but no implementation pretends to be a module,
+and every consumer pays the indirection.
+
+**Check.** A directory that contains only its index files (and optionally a `.boundary.*`
+config) is reported.
+
+**Fix.** Either add the module's implementation or remove the directory and import the
+code from where it actually lives.
+
+### `no-shadowed-module-entry` (recommended)
+
+**Problem.** A file next to a module directory carries the same name — `users.ts` beside
+`users/` — so `import './users'` may resolve to the file or to `users/index.*`
+depending on the resolver. The entry point becomes ambiguous.
+
+**Check.** A module index with a same-name sibling file in the parent directory is reported.
+
+**Fix.** Rename the file or the directory so the directory entry point can be imported
+without ambiguity.
+
+### `no-explicit-index` (recommended)
+
+**Problem.** Explicit `/index` suffixes add noise when the toolchain already resolves
+directory imports to the index.
+
+**Check.** An `/index` suffix is removed when both specifiers resolve to the same index.
+
+**Violation.**
+
+```ts
+import { getUser } from '../users/index.ts';
+```
+
+**Fix.**
+
+```ts
+import { getUser } from '../users';
+```
+
+## Policy rules
+
+Dependency policies live in `.boundary.*` files, next to the code they govern, and apply
+to that directory and its descendants.
+
+### `use-dot-boundary` (recommended)
+
+**Problem.** Allowed directions and external dependencies exist only in people's heads,
+so nothing stops a new import from pointing the wrong way.
+
+**Check.** The rule reads every applicable `.boundary.*` config and reports imports and
+re-exports that violate it. It also validates the config files themselves: unknown
+properties, duplicate entries, references to missing files, and hierarchy entries that
+contradict `layers` are reported at the config, not at the import.
+
+A dependency must satisfy **every** applicable policy — `imports`, `layers`,
+`hierarchy` — and the public entry-point rules on top.
+
+```ts
+// src/users/.boundary.ts
+import { defineBoundary } from '@b12k/boundary';
+
+export default defineBoundary({ layers: ['repository', 'service', 'controller'] });
+```
+
+With this policy, `controller` may import from `service`, and `service` from
+`repository`. The reverse direction is blocked, and children on the same layer may not
+import each other.
+
+For CommonJS, use `const { defineBoundary } = require('@b12k/boundary')` and
+`module.exports = defineBoundary({ … })`. The linter reads the object literal statically.
+
+### `require-dot-boundary` (opt-in)
+
+**Problem.** New modules appear without any declared policy, and nobody notices until the
+dependencies are already tangled.
+
+**Check.** A module index whose directory has no `.boundary.*` file of its own is reported.
+
+Enable it after the recommended preset, in a later ESLint flat-config entry or in the
+top-level Oxlint `rules`:
+
+```json
+{ "rules": { "boundary/require-dot-boundary": "error" } }
+```
+
+## Barrels and tree shaking
+
+A public `index.ts` controls what consumers _may_ use. Tree shaking controls what ends up
+_in the bundle_. They are related but not the same.
+
+Named, explicit re-exports help both sides: readers see the module's API at a glance, and
+bundlers see which bindings flow where. A barrel that re-exports everything with
+`export *` hides that information — every new export of the target silently becomes
+public, which is exactly what `no-export-star` forbids for the module's own files.
+
+But explicit barrels alone do not determine bundle size. Whether unused code is dropped
+depends on the toolchain and its configuration: the bundler must understand ES module
+semantics, production optimizations must be enabled, and files with side effects must be
+marked correctly (bundlers document this under `sideEffects`, including the case where a
+barrel re-export drags in a module with side effects). Boundary governs the first half —
+the API architecture. Keep `sideEffects` accurate and production optimizations on for
+the second half.
