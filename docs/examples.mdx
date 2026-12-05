@@ -1,0 +1,190 @@
+---
+title: Examples
+description: From the first deep-import fix to layered policies and agent workflows.
+---
+
+# Examples
+
+All examples use the same project shape:
+
+```text
+src/
+├── orders/
+│   ├── index.ts
+│   └── view.ts
+└── users/
+    ├── .boundary.ts
+    ├── index.ts
+    ├── controller/
+    │   ├── index.ts
+    │   └── route.ts
+    ├── repository/
+    │   ├── index.ts
+    │   └── read-user.ts
+    └── service/
+        ├── index.ts
+        └── get-user.ts
+```
+
+## 1. Start on one area
+
+You do not need policies on day one. The module and index checks work without any
+`.boundary.ts` file, so enable the preset on one part of the project and fix what surfaces.
+
+Scope the ESLint preset to the area you are adopting:
+
+```js
+import boundary from '@b12k/boundary';
+
+export default [{ ...boundary.configs.recommended, files: ['src/orders/**', 'src/users/**'] }];
+```
+
+Run the linter. The first error is typically a neighbor reaching past the public API:
+
+```ts
+// src/orders/view.ts
+import { findUser } from '../users/service/get-user.ts';
+// boundary/no-deep-imports: Import from the public entry point of "users" instead.
+```
+
+Fix it by importing from the module index, re-exporting the function there if it belongs
+to the public API:
+
+```ts
+// src/users/index.ts
+export { findUser } from './service/get-user.ts';
+
+// src/orders/view.ts
+import { findUser } from '../users/index.ts';
+```
+
+Re-run the linter and repeat. Add a `.boundary.ts` file once an area needs dependency
+constraints — see example 3.
+
+## 2. Protect a module's public API
+
+Give `users` an explicit API at every level. Each index re-exports only what its own
+directory owns:
+
+```ts
+// src/users/service/index.ts
+export { getUser } from './get-user.ts';
+
+// src/users/index.ts
+export { getUser } from './service/index.ts';
+```
+
+Consumers outside `users` enter through the outer index only — even reaching the nested
+index directly is a violation:
+
+```ts
+// src/orders/view.ts
+import { getUser } from '../users/service/index.ts';
+// boundary/no-deep-imports: Import from the public entry point of "users" instead.
+
+import { getUser } from '../users/index.ts'; // OK
+```
+
+Inside the module, do the opposite: import files directly instead of going through
+a barrel. In `src/users/service/get-user.ts`:
+
+```ts
+import { readUser } from '../index.ts';
+// boundary/no-internal-barrel-imports: Import the internal file directly
+// instead of using your own or an ancestor index.
+
+import { readUser } from '../repository/read-user.ts'; // OK
+```
+
+And keep each barrel honest: `src/users/profile/index.ts` must not re-export its
+neighbor's code:
+
+```ts
+// src/users/profile/index.ts
+export { getUser } from '../service';
+// boundary/no-parent-reexports: Re-export from a file inside this index directory.
+```
+
+## 3. Declare layers and dependencies
+
+When direction matters, add a policy next to the code it governs:
+
+```ts
+// src/users/.boundary.ts
+import { defineBoundary } from '@b12k/boundary';
+
+export default defineBoundary({
+  imports: { allow: ['../shared', '../config/locale.ts'] },
+  layers: ['repository', ['service', 'events.ts'], 'controller'],
+  hierarchy: { controller: ['service'] },
+});
+```
+
+The three policies combine — a dependency must satisfy every one of them:
+
+- **`layers`** orders children from lowest to highest. `controller` may import from
+  `service`, and `service` from `repository`. The reverse direction is blocked, and
+  children on the same layer (`service` and `events.ts`) may not import each other.
+- **`hierarchy`** lists which siblings a child may use. `controller` may import from
+  `service`; a child omitted from the map stays unrestricted by `hierarchy`.
+  A `hierarchy` entry that contradicts `layers` is reported as a config error.
+- **`imports.allow`** permits only the listed project files and folders outside the
+  policy's directory tree — here `../shared` and `../config/locale.ts`. Anything else,
+  such as `../legacy`, is blocked. Use `deny` in place of `allow` to block specific
+  paths instead:
+
+```ts
+// src/users/.boundary.ts
+import { defineBoundary } from '@b12k/boundary';
+
+export default defineBoundary({ imports: { deny: ['../legacy', '../config/exploratory.ts'] } });
+```
+
+Paths are relative to the config file, or `tsconfig.json` aliases. `layers` and
+`hierarchy` use direct child names, including file extensions, and a folder entry covers
+all of its descendants.
+
+A violation names the policy, the config, and the reason, for example:
+
+```ts
+// src/users/service/get-user.ts
+import { handle } from '../controller/route.ts';
+// boundary/use-dot-boundary: "get-user.ts" cannot depend on "route.ts".
+// src/users/.boundary.ts: layers forbids this direction.
+```
+
+To require an explicit policy file in every module, add the opt-in rule in a later
+ESLint flat-config entry or in the top-level Oxlint `rules`:
+
+```json
+{ "rules": { "boundary/require-dot-boundary": "error" } }
+```
+
+## 4. Enforce boundaries in agent workflows
+
+Agents generate the same violations humans do, faster: a search finds the function,
+the import points at the file where it is defined, and the patch works. Put the
+guardrails where the agent looks.
+
+Add a short section to `AGENTS.md`:
+
+```md
+## Module boundaries
+
+- Import other modules only through their `index.*` files, never via implementation paths.
+- Respect `.boundary.ts` policies (`layers`, `hierarchy`, `imports`) next to the code.
+- Before finishing, run the linter and fix every `boundary/*` error
+  instead of working around it: `npx eslint .` or `npx oxlint`.
+```
+
+The agent loop from [Why Boundary](/):
+
+1. The agent edits code and runs the linter.
+2. The linter reports the violation with the module, the config, and the reason —
+   for example, `"orders" cannot depend on "read-user.ts"`.
+3. The agent moves the import to the public entry point (or the re-export to the right
+   barrel) and re-runs the check.
+
+Run the same command in CI so the check holds even when the agent's loop is skipped.
+This repository lints every pull request on Ubuntu, macOS, and Windows before merge —
+wire the same step into your pipeline and architecture reviews become the linter's job.
