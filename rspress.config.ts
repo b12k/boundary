@@ -1,6 +1,7 @@
 import { defineConfig } from '@rspress/core';
 
 export default defineConfig({
+  base: '/',
   description: 'Module boundary rules for ESLint and Oxlint',
   root: 'docs',
   siteOrigin: 'https://boundary.b12k.com',
