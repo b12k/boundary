@@ -1,6 +1,6 @@
 {
   "name": "@b12k/boundary",
-  "version": "0.5.17",
+  "version": "0.5.18",
   "description": "Module boundary rules for ESLint and Oxlint",
   "keywords": [
     "architecture",
